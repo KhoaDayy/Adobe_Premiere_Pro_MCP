@@ -6,7 +6,7 @@
  */
 import { z } from 'zod';
 import { constants as fsConstants, promises as fs } from 'node:fs';
-import { dirname, extname, isAbsolute, parse } from 'node:path';
+import { dirname, extname, isAbsolute, normalize as normalizePath, parse } from 'node:path';
 import type { ToolContext, ToolModule } from '../context.js';
 import { EncoderPresetEntry, getEncoderPresets } from './discovery.js';
 
@@ -317,6 +317,8 @@ async function exportSequence(ctx: ToolContext, args: ExportSequenceArgs): Promi
 }
 
 async function exportFrame(ctx: ToolContext, sequenceId: string, time: number, outputPath: string, format = 'png'): Promise<any> {
+  // QE exportFrame* fails with "Unknown error exception" on forward-slash paths on Windows (Premiere 26.5.2).
+  outputPath = normalizePath(outputPath);
   const script = `
       try {
         var sequence = __findSequence(${JSON.stringify(sequenceId)});

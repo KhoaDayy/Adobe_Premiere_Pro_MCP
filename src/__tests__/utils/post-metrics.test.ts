@@ -159,12 +159,40 @@ describe('post tools', () => {
     expect(((await t.run(c, { sequenceId: 's', outputPath: existing, presetPath: preset })) as any).error).toMatch(/allowOverwrite/);
     expect(called).toBe(0);
   });
+  it('export_sequence_direct trusts the finished file when the heartbeat pauses during a render', async () => {
+    const out = join(dir, 'late.wav');
+    let calls = 0;
+    writeFileSync(out, Buffer.alloc(24)); // encoder placeholder that must not count as the result
+    const c = { bridge: { executeScript: async () => {
+      calls++;
+      if (calls === 1) { setTimeout(() => writeFileSync(out, Buffer.alloc(1024)), 2500); throw new Error('MCP Bridge is not running.'); }
+      if (calls < 3) throw new Error('MCP Bridge is not running.'); // host still busy rendering
+      return { success: true };
+    } } } as any;
+    const preset = join(dir, 'p4.epr'); writeFileSync(preset, '<preset/>');
+    const r: any = await tool('export_sequence_direct').run(c, { sequenceId: 's', outputPath: out, presetPath: preset, timeoutSeconds: 20, allowOverwrite: true });
+    expect(r).toMatchObject({ success: true, verified: true, bytes: 1024 });
+  }, 30000);
+  it('export_sequence_direct passes native separators to Premiere', async () => {
+    let script = '';
+    const c = { bridge: { executeScript: async (s: string) => { script = s; return { success: true, hostResult: '0' }; } } } as any;
+    const preset = join(dir, 'p3.epr'); writeFileSync(preset, '<preset/>');
+    await tool('export_sequence_direct').run(c, { sequenceId: 's', outputPath: dir.replace(/\\/g, '/') + '/x.wav', presetPath: preset.replace(/\\/g, '/') });
+    if (process.platform === 'win32') expect(script).not.toMatch(/exportAsMediaDirect\("[A-Za-z]:\//);
+  });
   it('export_sequence_direct reports a render that wrote nothing as a failure', async () => {
     const c = { bridge: { executeScript: async () => ({ success: true, hostResult: '0' }) } } as any;
     const preset = join(dir, 'p2.epr'); writeFileSync(preset, '<preset/>');
     const r: any = await tool('export_sequence_direct').run(c, { sequenceId: 's', outputPath: join(dir, 'never.wav'), presetPath: preset });
     expect(r.success).toBe(false);
     expect(r.error).toMatch(/without writing/);
+  });
+  it('analyze_audio_file aligns an in/out render against a window of the full reference', async () => {
+    const full = new Float32Array(10 * FS); full.set(sine(5, 1000, 0.05), 0); full.set(sine(5, 1000, 0.2), 5 * FS);
+    const pf = writeWav('full.wav', [full, full]);
+    const part = writeWav('part.wav', [sine(5, 1000, 0.2), sine(5, 1000, 0.2)]);
+    const r: any = await tool('analyze_audio_file').run({} as any, { path: part, comparePath: pf, compareStartSeconds: 5, durationSeconds: 5 });
+    expect(Math.abs(r.comparison.deltas.integratedLufs)).toBeLessThan(0.3);
   });
   it('analyze_audio_file compares before/after in one call', async () => {
     const s = sine(4, 1000, 0.1);

@@ -9,7 +9,7 @@
  */
 import { z } from 'zod';
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, normalize } from 'node:path';
 import { join } from 'node:path';
 import { platform } from 'node:os';
 import type { ToolContext, ToolModule } from '../context.js';
@@ -55,6 +55,7 @@ export const postTools: ToolModule[] = [
       path: z.string().describe('Absolute path of the rendered WAV (the processed / after version)'),
       comparePath: z.string().optional().describe('Absolute path of a reference WAV (the unprocessed / before render of the same range)'),
       startSeconds: z.number().min(0).optional().describe('Window start in file seconds (default 0)'),
+      compareStartSeconds: z.number().min(0).optional().describe('Window start in the comparePath file (default: startSeconds). Use it when the processed file is an in/out render that starts at 0 while the reference is the full programme.'),
       durationSeconds: z.number().positive().max(MAX_WINDOW_SECONDS).optional().describe('Window length (default 1200, max 1800)'),
       segments: z.array(z.object({ label: z.string(), start: z.number(), end: z.number() })).max(50).optional().describe('Labelled ranges in file seconds, e.g. first and last 10 minutes, or each trigger section'),
       maxEvents: z.number().int().min(0).max(200).optional().describe('Most events listed per category (default 25)'),
@@ -240,7 +241,7 @@ function analyzeAudioFile(args: any): any {
     const after = analyzeDecoded(decodeWav(args.path, start, dur), opts);
     const truncated = start + dur < info.durationSeconds - 0.01;
     if (!args.comparePath) return { success: true, path: args.path, windowTruncated: truncated, metrics: after };
-    const before: any = analyzeDecoded(decodeWav(args.comparePath, start, dur), opts);
+    const before: any = analyzeDecoded(decodeWav(args.comparePath, args.compareStartSeconds ?? start, dur), opts);
     const thresholds = { ...DEFAULT_COMPARE, ...(args.thresholds || {}) };
     return {
       success: true, path: args.path, comparePath: args.comparePath, windowTruncated: truncated, after,
@@ -260,8 +261,40 @@ function analyzeFrames(paths: string[]): any {
   return { success: frames.every((f) => f.success), frames };
 }
 
+/**
+ * The render is over when Premiere answers scripts again (it cannot while exportAsMediaDirect runs).
+ * Only then is the file size meaningful: an encoder writes a small placeholder first (a 24-byte MP4
+ * header stayed unchanged for seconds on 26.5.2), so a size that is merely stable proves nothing.
+ */
+async function waitForRenderEnd(ctx: ToolContext, path: string, budgetMs: number): Promise<number> {
+  const end = Date.now() + budgetMs;
+  while (Date.now() < end) {
+    let free = false;
+    try { const r: any = await (ctx.bridge as any).executeScript('return JSON.stringify({ success: true });', 10000); free = Boolean(r && r.success !== false); } catch { free = false; }
+    if (free) return waitForStableFile(path, Math.min(10000, Math.max(0, end - Date.now())));
+    await new Promise((res) => setTimeout(res, 2000));
+  }
+  return 0;
+}
+
+async function waitForStableFile(path: string, budgetMs: number): Promise<number> {
+  const end = Date.now() + budgetMs;
+  let last = -1, stableFor = 0;
+  while (Date.now() < end) {
+    const size = existsSync(path) ? statSync(path).size : -1;
+    if (size > 0 && size === last) { stableFor++; if (stableFor >= 3) return size; } else stableFor = 0;
+    last = size;
+    await new Promise((res) => setTimeout(res, 1000));
+  }
+  return 0;
+}
+
 async function exportSequenceDirect(ctx: ToolContext, args: any): Promise<any> {
-  const { sequenceId, outputPath, presetPath } = args;
+  const { sequenceId } = args;
+  // Premiere's exporter rejects forward slashes on Windows ("Unable to initialize export!"), so
+  // hand it native separators (seen live on Premiere Pro 26.5.2).
+  const outputPath = normalize(String(args.outputPath));
+  const presetPath = normalize(String(args.presetPath));
   if (!isAbsolute(outputPath) || !isAbsolute(presetPath)) return fail('outputPath and presetPath must be absolute paths');
   if (!/\.epr$/i.test(presetPath) || !existsSync(presetPath)) return fail('Preset not found or not an .epr: ' + presetPath);
   if (existsSync(outputPath) && !args.allowOverwrite) return fail('Output exists; pass allowOverwrite: true or choose a new name (render each correction round to a new file).', { outputPath });
@@ -280,7 +313,15 @@ async function exportSequenceDirect(ctx: ToolContext, args: any): Promise<any> {
       }
     `;
   let r: any;
-  try { r = await (ctx.bridge as any).executeScript(script, timeoutMs); } catch (e: any) { return fail(String(e?.message || e)); }
+  const started = Date.now();
+  try { r = await (ctx.bridge as any).executeScript(script, timeoutMs); } catch (e: any) { r = { success: false, error: String(e?.message || e) }; }
+  // exportAsMediaDirect is synchronous: while it runs the CEP panel cannot write its heartbeat, so the
+  // bridge can report "not running" although the render goes on (seen live on 26.5.2). In that case
+  // wait for the file itself: it must appear and stop growing.
+  if ((!r || r.success === false) && /not running|timeout|timed out/i.test(String(r?.error))) {
+    const settled = await waitForRenderEnd(ctx, outputPath, Math.max(0, timeoutMs - (Date.now() - started)));
+    if (settled) return { success: true, verified: true, verifiedBy: 'output file (bridge heartbeat paused during the synchronous render)', outputPath, bytes: settled, range: args.range || 'entire' };
+  }
   if (!r || r.success === false) return fail(r?.error || 'Render failed', { hostResult: r?.hostResult });
   const exists = existsSync(outputPath);
   const bytes = exists ? statSync(outputPath).size : 0;
