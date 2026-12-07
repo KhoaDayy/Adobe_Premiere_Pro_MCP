@@ -385,6 +385,20 @@ The remaining catalog covers lower-level control of media properties, project se
 
 Use MCP introspection in your client for each tool's exact input schema and return shape. An agent should inspect first, make a focused mutation, and read back the affected state before continuing a multi-step edit.
 
+## Post-production extension (branch `asmr-post-production`)
+
+Five tools added for audio/colour post work, with no ffmpeg and no child processes. The measurement tools read files that Premiere itself rendered or exported:
+
+| Tool | What it does |
+|---|---|
+| `get_audio_post_capabilities` | One read-only call: Premiere version, audio effects, audio transitions and video effects QE exposes, which requested effects resolve, Lumetri availability, VST3 bundles on disk vs exposed in Premiere, Audition / Media Encoder installed, Waveform Audio export presets. |
+| `apply_audio_effect_chain` | Ordered chain of audio effects (native or VST3) with parameters on many clips in one call, read back per parameter; `dryRun` resolves names only. |
+| `export_sequence_direct` | Renders inside Premiere with `Sequence.exportAsMediaDirect` (no Media Encoder), entire / in-out / work area, refuses overwrites, verifies the file. |
+| `analyze_audio_file` | Read-only WAV measurement: BS.1770 integrated / short-term / momentary loudness, LRA, 4x true peak, clipping, per-channel RMS, L/R correlation and balance, noise floor, crest factor, band levels, high-band envelope variability, transient events, digital-silence runs, loudness jumps, spikes, segments; before/after comparison with over-processing flags. |
+| `analyze_frame_image` | Read-only PNG scope numbers: Rec.709 luma percentiles and histogram, clipped / crushed share, colour cast on near-neutral pixels, saturation, 3x3 exposure grid. |
+
+Loudness is checked against EBU Tech 3341 reference signals in `src/__tests__/utils/post-metrics.test.ts`.
+
 ## Real Limits
 
 - A self-signed CEP `.zxp` confirms archive integrity but is not Adobe Marketplace approval or a public trust guarantee. The reproducible signing workflow requires private certificate secrets and target-platform Premiere validation.

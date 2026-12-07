@@ -12,6 +12,7 @@ import { effectsTools } from './effects.js';
 import { exportTools } from './export.js';
 import { graphicsTools } from './graphics.js';
 import { markersTools } from './markers.js';
+import { postTools } from './post.js';
 import { mediaTools } from './media.js';
 import { projectTools } from './project.js';
 import { sequenceTools } from './sequence.js';
@@ -26,6 +27,7 @@ export const domainTools: ToolModule[] = [
   ...exportTools,
   ...graphicsTools,
   ...markersTools,
+  ...postTools,
   ...mediaTools,
   ...projectTools,
   ...sequenceTools,

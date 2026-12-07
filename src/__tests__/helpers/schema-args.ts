@@ -86,6 +86,8 @@ function shapedGuess(schema: Schema, key: string): unknown {
       const members = (schema.options ?? []) as string[];
       return members.length ? members[0] : 'x';
     }
+    case 'ZodRecord':
+      return {};
     case 'ZodNumber':
       return NUMERIC[key] ?? 1;
     case 'ZodBoolean':
